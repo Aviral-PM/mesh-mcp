@@ -1,5 +1,7 @@
 # MeshMCP
 
+What happens when an agent fails halfway through an order? In [nine local fault scenarios](evidence/RESULTS.md), one failed rollback left a simulated invoice behind. A separate recovery cleared it in 97.51 ms. That timing is one observation, not a latency guarantee.
+
 MeshMCP runs a local order through six MCP server roles. The order reserves stock, checks prices with two sources, issues an invoice and records a shipment. A separate recovery tool reverses writes. All business effects are local SQLite records. No accounts, credentials, network calls or packages are needed to run it.
 
 ## Run an order
