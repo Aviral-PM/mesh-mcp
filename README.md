@@ -2,9 +2,37 @@
 
 [![Tests and evaluations](https://github.com/Aviral-PM/mesh-mcp/actions/workflows/evals.yml/badge.svg?branch=main)](https://github.com/Aviral-PM/mesh-mcp/actions/workflows/evals.yml)
 
-What happens when an agent fails halfway through an order? In [nine local fault scenarios](evidence/RESULTS.md), one failed rollback left a simulated invoice behind. A separate recovery cleared it in 97.51 ms. That timing is one observation, not a latency guarantee.
+MeshMCP is a deterministic driver that calls six MCP-style tool servers over stdio to process a simulated order (reserve stock, price it from two sources, invoice, ship). The repo measures what happens to the order when a step fails: a hang, garbage output, a crashed worker, a lost reply, conflicting prices, a refused undo.
 
-MeshMCP runs a local order through six MCP server roles. The order reserves stock, checks prices with two sources, issues an invoice and records a shipment. A separate recovery tool reverses writes. All business effects are local SQLite records. No accounts, credentials, network calls or packages are needed to run it.
+There is no model and no planner in this repo. That is deliberate. You cannot measure failure handling when the thing that is failing is unpredictable, so the caller here is plain code that behaves the same way every run. It is not an AI agent. It is the layer an agent needs under it before anyone lets that agent touch a real order.
+
+All business effects are local SQLite records. Running an order needs only Python's standard library: no accounts, credentials, network calls or installed packages. The optional `make check` also runs Ruff and mypy, which you install yourself (see [Checks](#checks)).
+
+## Why this matters
+
+**Who has this problem.** Teams that let software take actions across several tools, such as stock, billing and shipping, where one step can fail after an earlier step already changed something. This matters most to product teams about to give an AI agent write access to those tools.
+
+**What decision the evidence supports.** Whether the layer under the agent is ready: are writes verified, are lost replies reconciled, is each undo checked, and is a failed undo reported with what remains. In this simulation, each of the [nine injected failure scenarios](evidence/RESULTS.md) ended in a state the system detected and reported correctly, including one where it could not fully undo the order.
+
+**What to do differently.** Before an agent gets write access, require that every write is verified in storage and every failure path, including a failed undo, has been tested with injected faults and reports exactly what is left behind.
+
+The evidence is from a local simulation with scripted failures. It says nothing about real billing or shipping systems, and nothing about how an agent would behave.
+
+## Example run
+
+Real output from this repo, run from a clean directory (the `ms` values vary from run to run):
+
+```text
+$ python3 -m mesh run .mesh/order-1 --items pen book
+{"event": "end", "ms": 235.66, "session": 0, "unavailable": [], "committed": {"reservation": {"items": ["pen", "book"]}, "invoice": {"cents": 1450}, "shipment": {"cents": 1450, "items": ["pen", "book"]}}, "open": [], "undone": [], "left": {}, "state": "completed"}
+$ python3 -m mesh run .mesh/order-2 --case rollback
+{"event": "end", "ms": 301.95, "session": 0, "reason": "rejected", "undone": ["reservation"], "left": {"invoice": {"cents": 1450}}, "open": [], "state": "incomplete"}
+# exit codes: 0 for the first command, 3 for the second
+```
+
+## The rollback case
+
+The `rollback` case injects two faults on purpose: dispatch rejects the order, and the recovery tool refuses to delete the invoice. The leftover 1,450-cent invoice is therefore the designed outcome, not a surprise. What the case checks is that the system detects it and reports it: the run ends `incomplete`, exits 3, and lists the remaining invoice in `left`. A separate `recover` then cleared it in 97.51 ms in the recorded run. That timing is one observation on one machine, not a benchmark or a latency guarantee.
 
 ## Run an order
 
@@ -47,9 +75,11 @@ The first command in this second example deliberately exits 3. Recovery starts a
 
 ## Evidence
 
-[Measured results](evidence/RESULTS.md) and [raw runs](evidence/runs.jsonl) come from [the evaluator](mesh/evaluate.py). Reproduce all nine cases with `make eval`. Each batch writes new journals and reports under `.mesh/`. Use `python3 -m mesh.evaluate --export new-directory` to save another snapshot.
+[Measured results](evidence/RESULTS.md) and [raw runs](evidence/runs.jsonl) come from [the evaluator](mesh/evaluate.py). All nine faults are injected on purpose by the repo's own test servers, so the results show how the driver handles known failures, not how often real failures occur. Reproduce all nine cases with `make eval`. Each batch writes new journals and reports under `.mesh/`. Use `python3 -m mesh.evaluate --export new-directory` to save another snapshot.
 
 The evaluator starts a separate CLI process per case, checks its exit status, verifies trace events and reads SQLite independently. It stops on a mismatch or a 20-second watchdog timeout. It snapshots an incomplete run before separately testing repair.
+
+The timings in the results file are one observation per case on one machine, not a benchmark.
 
 | Case | Fault |
 |---|---|
@@ -65,4 +95,4 @@ The evaluator starts a separate CLI process per case, checks its exit status, ve
 
 ## Checks
 
-`make build` compiles Python bytecode. `make test` runs [the tests](tests/test_mesh.py) with the standard library. `make check` also runs Ruff, strict mypy and the full evaluation. The lint and type targets use existing developer tools on PATH or the `RUFF` and `MYPY` Make variables.
+`make build` compiles Python bytecode. `make test` runs [the tests](tests/test_mesh.py) with the standard library. `make check` also runs Ruff, strict mypy and the full evaluation. Running orders, `make build`, `make test` and `make eval` need only Python's standard library. `make lint`, `make typecheck` and therefore `make check` need Ruff and mypy, which this repo does not install. Use copies already on PATH or point the `RUFF` and `MYPY` Make variables at them.
